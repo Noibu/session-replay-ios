@@ -30,13 +30,13 @@
 
 ## 2. Installation
 
-The current release is **2.1.1**. The SDK is distributed as prebuilt binary XCFrameworks (`NoibuSessionReplay` and its `coreKit` runtime). It declares one dependency, [Kronos](https://github.com/lyft/Kronos) (NTP clock sync), which Swift Package Manager resolves for you — nothing to add by hand.
+The current release is **2.2.0**. The SDK is distributed as prebuilt binary XCFrameworks (`NoibuSessionReplay` and its `coreKit` runtime). It declares one dependency, [Kronos](https://github.com/lyft/Kronos) (NTP clock sync), which Swift Package Manager resolves for you — nothing to add by hand.
 
 ### Swift Package Manager (Xcode UI)
 
 1. In Xcode, go to **File → Add Package Dependencies…**
 2. Enter the package URL: `https://github.com/Noibu/session-replay-ios.git`
-3. Choose **Up to Next Major Version** from `2.1.1` (or **Exact Version** `2.1.1` to pin).
+3. Choose **Up to Next Major Version** from `2.2.0` (or **Exact Version** `2.2.0` to pin).
 4. Add the package to your app target.
 
 ### Swift Package Manager (`Package.swift`)
@@ -45,7 +45,7 @@ The current release is **2.1.1**. The SDK is distributed as prebuilt binary XCFr
 dependencies: [
     .package(
         url: "https://github.com/Noibu/session-replay-ios.git",
-        from: "2.1.1"
+        from: "2.2.0"
     )
 ]
 ```
@@ -87,9 +87,11 @@ The SDK is configured via `NoibuConfig`. Parameters:
 | `trackNetwork` | `Bool` | No | `true` | Capture HTTP requests/responses |
 | `trackWebViews` | `Bool` | No | `true` | Allow webview hybrid capture — off makes `NoibuWebViewTracking.enable` a no-op |
 | `trackErrors` | `Bool` | No | `true` | Report uncaught `NSException`s as errors (chains to the existing handler). See [Error Reporting](#6-error-reporting). |
+| `readsRecordedSwiftUIText` | `Bool` | No | `true` | Read SwiftUI text the system records instead of laying out (text on a material, text used as a mask) through a private SwiftUI rendering call, on the main thread, only for drawings under the effects that record text; under `maskAll` or a `.mask` mark also for any other drawing (a `Canvas`, a chart, a multicolour symbol), drawn only once read as holding no text. `false` skips the call: that text is captured as pixels, which only `maskAll` or a `.mask` mark masks (they leave them out). A capture reads while the next read is expected to fit in 8 ms of the main thread (one expected to cost more runs alone, at most once every max(1 s, 20× its cost)) and parses them off it; text not read yet (past that budget, or on an iOS version the read wasn't tested on: only 17–27 are) is left out of the replay until read, and captured as pixels only under `allowAll`. |
 
 The field list mirrors Android's `SessionReplayConfig`, so the React Native and Flutter shims map one
-config surface onto both platforms.
+config surface onto both platforms. `readsRecordedSwiftUIText` is the exception: it is iOS-only and not
+exposed by the shims, which keep the default.
 
 ### Privacy
 
@@ -100,15 +102,40 @@ replay. What the user **types** is never captured in any mode — a field surfac
 |------|-------------|
 | `.allowAll` | Displayed text is captured verbatim — nothing is redacted |
 | `.maskSensitive` | Default. Displayed text is captured, with card / SSN / email / phone spans redacted in place — including PII rendered as a plain label, which input masking never sees |
-| `.maskAll` | No readable text at all: every string becomes `xxxx`, keeping only its word/length shape |
+| `.maskAll` | Every displayed text (labels, button titles, field placeholders, accessibility labels) becomes `xxxx`, keeping only its word/length shape |
 
 The mode applies to the UIKit walker (which also covers React Native's text views) and to SwiftUI text
 read structurally from the render tree. It is shared with the Android and Flutter SDKs
 (`com.noibu.mobile.core.privacy.TextMasking` in the KMP core owns the policy).
 
-> **SwiftUI caveat:** where the structural reader can't reach a SwiftUI view, its layer is rasterized
-> into an image — text baked into those pixels is not redacted by any mode. Prefer `.maskAll` together
-> with a screen-level review for SwiftUI apps handling regulated data.
+A UIKit or React Native view's `accessibilityLabel` counts as displayed text: a view with no text of its
+own reports it as the tap's label and selector (`.nb-txt-…`), so it is masked like text by the mode and
+by an enclosing `.mask`. Under `.maskAll` such selectors keep only the label's shape
+(`.nb-txt-xxx_xx_xxxx`). `accessibilityIdentifier` is a developer identifier and is never masked.
+
+The mode covers displayed text and webview content (see [What each privacy mode masks in a
+webview](#what-each-privacy-mode-masks-in-a-webview)). It does not cover developer identifiers
+(`accessibilityIdentifier`), images, the page names and attributes you report, HTTP request URLs, or
+error messages and stack traces.
+
+> **SwiftUI caveat:** text SwiftUI records instead of laying out (on a material, or used as a mask) is
+> read as text while `readsRecordedSwiftUIText` is on and the iOS version is one the read was tested on
+> (17–27). Until it is read (the capture's 8 ms read budget is spent) it is left out of the replay, and
+> captured as pixels only under `.allowAll`. On any other iOS version it is not read, and is withheld
+> under the masking modes like any unread text (not verified on iOS 14–16). With the option
+> off it is captured as pixels, which no mode redacts: `.maskAll` (or a `.mask` mark) leaves those pixels
+> out instead. A flattened SwiftUI drawing (`.drawingGroup()`, a symbol under a `symbolEffect`) that may
+> hold text is left out: under `.maskAll` any drawing in it may, under `.maskSensitive` only text and
+> recorded text may (so a `Canvas`, chart or `textRenderer` in one can still be captured as pixels there).
+> Under `.maskAll` and `.maskSensitive` every rotated, skewed or 3D-transformed drawing is left out,
+> symbols included (its text is replayed unrotated). Any other drawing (a
+> `Canvas`, a Swift Charts chart, a `textRenderer`, a multicolour symbol) is read under `.maskAll` (or a
+> `.mask` mark) and drawn only once read as holding no text: a canvas or chart that draws text, axis
+> labels included, is left out whole, as an empty box, and so is an animated `Canvas` (in a
+> `TimelineView`). `.maskSensitive` does not read such drawings and captures them as pixels, text
+> included; with the option off, or on an iOS version the read wasn't tested on, `.maskAll` leaves them
+> all out, symbols included. Prefer `.maskAll` together with a screen-level review for SwiftUI apps
+> handling regulated data.
 
 The mode you initialized with can be read back from `Noibu.shared.privacyMode`.
 
@@ -130,8 +157,11 @@ paymentForm.noibuPrivacy = .maskInputs     // the form's labels stay readable, t
 secretBanner.noibuPrivacy = .hidden        // not captured at all
 ```
 
-There is no SwiftUI equivalent: a SwiftUI screen is governed by the global `privacyMode` (see the
-caveat above), or by marking a `UIViewRepresentable`'s backing `UIView`.
+SwiftUI has no modifier for it, but a mark on a `UIHostingController`'s view, or on a UIKit view around
+it, applies to the SwiftUI content inside: `.mask` masks its text and the names its taps take, as
+`.maskAll` does, and `.hidden` drops it (`.maskInputs` leaves it under the global mode). Otherwise a
+SwiftUI screen follows the global `privacyMode` (see the caveat above); a `UIViewRepresentable`'s backing
+`UIView` can be marked like any other view.
 
 ### Diagnostic Logging
 
@@ -436,7 +466,7 @@ Noibu.shared.addError(error)
 The `attributes` parameter is accepted for source compatibility but is reserved: its contents are not
 sent. To attach context to a session, use [Custom Attributes](#10-custom-attributes).
 
-> **Note**: Up to 500 errors are reported per page visit; the count resets on the next page visit.
+> **Note**: Up to 500 errors are reported per page visit; the count resets on the next page visit. If errors arrive faster than they can be written, those waiting share an 8 MB budget across pages: stacks are cut to their first 2 KB, then the oldest waiting error of the page with the most is dropped.
 
 ### Uncaught Exceptions
 
@@ -475,6 +505,17 @@ let session = URLSession(configuration: config)
 Order doesn't matter — a session built before `Noibu.shared.initialize(configuration:)` is still
 captured once init lands, and nothing is captured when `trackNetwork` is off.
 
+### `URLSessionTaskMetrics` of captured requests
+
+The SDK re-sends a captured request on its own connection and hands the result back to your task, so
+the response, status code and body are unchanged. The `URLSessionTaskMetrics` your app (or an APM SDK)
+receives for that task keep only the overall `taskInterval`, `redirectCount` and one transaction per
+hop with its `request` and `fetchStartDate`. Everything else in each transaction is empty:
+`networkProtocolName`, `response`, remote and local address and port, the DNS, connect, request and
+response dates, the byte counts, and `resourceFetchType` (`.unknown`). Apple offers no way for a
+`URLProtocol` to pass them on. To keep full metrics for a session, don't call `installNetworkInstrumentation(on:)` on
+it; `trackNetwork: false` turns network capture off entirely.
+
 ---
 
 ## 8. WebView Support
@@ -487,6 +528,10 @@ inside the webview (see [Web steps as pages](#web-steps-as-pages)).
 ### Setup
 
 Call `NoibuWebViewTracking.enable(_:)` **after** creating the `WKWebView` and **before** loading any URL.
+A page already shown when `enable` runs is recorded from that moment or, if it is still loading,
+once it finishes loading; a page with nothing painted yet, when its first content appears. Whatever
+happened on it before is missing from the replay. A webview whose configuration the host emptied of
+scripts (React Native's `enableApplePay`) is left alone and records nothing.
 
 ### SwiftUI
 
@@ -514,7 +559,7 @@ struct NoibuWebView: UIViewRepresentable {
 
 ### UIKit
 
-Create the `WKWebView`, call `enable`, then load the URL. The order matters — loading before calling `enable` will miss the initial page:
+Create the `WKWebView`, call `enable`, then load the URL. Enabling after the load still records the page, but only from that moment (or, if it is still loading, once it finishes loading):
 
 ```swift
 import WebKit
@@ -556,6 +601,15 @@ class WebViewController: UIViewController, WKNavigationDelegate {
 NoibuWebViewTracking.disable(webView)
 ```
 
+Removing the SDK's user scripts from the webview's content controller does not stop recording: the SDK
+puts them back. To stop recording a page, call `disable`.
+
+### WebViews that are not tracked
+
+A `WKWebView` that was never passed to `enable`, or any webview while `trackWebViews` is `false`,
+replays as a grey box labelled "Web content not captured", the size and position of the webview.
+Nothing from its page is recorded.
+
 ### Web steps as pages
 
 To see each step of a web flow as its own page, report every step with `trackNavigation` under the
@@ -589,6 +643,12 @@ skips the document the WebView loads first, which the hosting screen reports, an
 The closure is kept while the webview is tracked (until `disable(_:)`), so capture `self` weakly
 (`[weak self]`).
 
+`onRouteChange` gets the route as the page has it, query values included, so the app can use it.
+What Noibu sends is scrubbed instead: unless the mode is `.allowAll`, `trackNavigation` masks query values
+that carry credentials or personal data (`token`, `session`, `code`, `email`, `phone`, `name`, `address`,
+`zip`, `dob`, `card`, `cvv`, `otp`…), and emails and JWTs, in the screen name, the title and attribute values
+that are a path or a URL; under `.maskAll` so do query values that read as words (`?q=red+shoes`).
+
 Returning to the first document later comes through `onRouteChange` with that same `path`.
 
 When the hosting screen reports itself again (`viewDidAppear`, `.onAppear`), it reports the step it is
@@ -596,11 +656,31 @@ on — the last `path`, starting from the first document's — so the current vi
 
 ### Important Notes
 
-- Call `enable(_:)` **before** loading any URL — late attachment will miss the initial page load.
+- Call `enable(_:)` **before** loading any URL. A late `enable` records the current page only from that moment on or, if it is still loading, once it finishes loading.
 - Initialize the SDK at launch (see [Initialization](#4-initialization)) so it is running by the time a webview is created; with `trackWebViews: false`, `enable` is a no-op.
-- **UIKit**: do not call `enable` in `viewWillAppear` or `viewDidAppear` — by that point the WebView may have already started loading. Always call it in `viewDidLoad` right after creating the `WKWebView`.
+- **UIKit**: call `enable` in `viewDidLoad` right after creating the `WKWebView`. In `viewWillAppear` or `viewDidAppear` the page may already be loading, and its start is lost.
 - Each `WKWebView` instance is tracked independently.
-- The page follows the configured `privacyMode`: under `.maskSensitive` (default) every input value is masked and a click on a field reports its label rather than its contents; `.maskAll` masks all page text as well; `.allowAll` records the page verbatim, typed values included.
+- The page follows the configured `privacyMode` (below). A click on a field reports its label, never its contents.
+
+### What each privacy mode masks in a webview
+
+| Inside the webview | `.allowAll` | `.maskSensitive` (default) | `.maskAll` |
+|---|---|---|---|
+| Values in fields (typed or set by the page) | masked, except hidden and file fields | masked, hidden and file fields too | masked, hidden and file fields too |
+| Page text | verbatim | card / SSN / email / phone spans, and a card security code or expiry after its label (`CVV 123`), masked | every character masked, spacing kept |
+| Copy in attributes (`title`, `alt`, `placeholder`, `aria-label`, `value`, `label`, `content`…) | verbatim | PII spans masked | masked |
+| Other attributes (`data-*`, custom) | verbatim | PII spans masked (an email glued to `_` or digits, as in `#jane@doe.com_modal`, may not be) | masked, except short single-word values with no dots or spaces (`open`, `primary`) that pages style by, so a bare word such as a username can still show |
+| Link targets (`a href`, form `action`) | verbatim | emails, JWTs, and query values named for credentials or personal data (`token`, `key`, `sig`, `session`, `email`, `phone`, `name`, `address`, `zip`, `card`…) replaced; `tel:`/`sms:` keep only the scheme | origin only |
+| Resource URLs (`src`, `srcset`, `poster`, stylesheet `href`, `url()` in a `style` attribute) | verbatim | emails, JWTs and those same query values replaced | same as `.maskSensitive`, plus query values that read as words (`?label=Jane+Doe`) except in stylesheet links; other parameters stay, so images still load |
+| Click labels | verbatim | PII spans masked | masked |
+| Element `id`s and click selectors (`#id`) | verbatim (a selector-invalid id is escaped, or the element's position is used) | ids that contain an email address are masked in the replay (and in attributes that reference them) and never used in click selectors (the element's position is used instead); other ids are kept so page styles still apply | same as `.maskSensitive` |
+
+Kept in every mode, because replay and the page's CSS selectors need their exact values: `class`, `id` (except the personal data above), `style`
+(except the URLs above), `name`, `type`, `role`, `pattern`, sizes and state attributes (`width`, `checked`, `disabled`…),
+ARIA states (`aria-expanded`…), SVG geometry, paint, font and animation attributes (`d`, `fill`, `font-family`,
+`values`…) and the viewport `<meta>`. The page's code writes these, not its users: a page that puts personal data
+in one (`id="user-jane@example.com"`) sends it as written. Not masked by any mode: images, and CSS text in
+stylesheets and `<style>` elements (including `content:` strings).
 
 ---
 
@@ -707,7 +787,7 @@ Noibu.shared.track(name: "cart_viewed", dataJson: cartJsonString)
 | Rule | Limit |
 |------|-------|
 | Event name length | ≤ 500 characters |
-| Payload | a JSON object (`JSONSerialization.isValidJSONObject`) or `nil`, ≤ 10,000 characters serialized |
+| Payload | a JSON object (`JSONSerialization.isValidJSONObject`) or `nil`, ≤ 10,000 characters serialized, ≤ 64 levels of nesting |
 | Standard payloads | checked against the ecommerce schema; unknown properties dropped, wrong types rejected |
 | Events per page visit | 500 |
 
@@ -746,7 +826,7 @@ Shared shapes: `Money` is `["amount": 89.99, "currencyCode": "USD"]`. A `product
 
 ```swift
 privacyMode: .maskSensitive  // card / SSN / email / phone spans redacted in displayed text — default
-privacyMode: .maskAll        // no readable text at all — only word/length shape survives
+privacyMode: .maskAll        // every displayed text keeps only its word/length shape
 privacyMode: .allowAll       // displayed text verbatim
 ```
 
@@ -841,7 +921,7 @@ Resume the app — the SDK drains and sends any pending data. (The Simulator doe
 | Tap tracking | Automatic (`trackTouches`) | Automatic (`trackTouches`) |
 | Tab switches | `.onChange(of: selectedTab)` → `trackNavigation` | Tab bar delegate → `trackNavigation` |
 | WebView tracking | `NoibuWebViewTracking.enable` in `makeUIView` | `NoibuWebViewTracking.enable` in `viewDidLoad`, before `load` |
-| Per-view privacy | Global `privacyMode` only | `view.noibuPrivacy = .mask / .maskInputs / .hidden` |
+| Per-view privacy | Global `privacyMode`; `.mask` / `.hidden` on the hosting controller's view or a UIKit view around it | `view.noibuPrivacy = .mask / .maskInputs / .hidden` |
 
 ---
 

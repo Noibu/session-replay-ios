@@ -5,6 +5,439 @@ All notable changes to the **Noibu Session Replay iOS SDK** are documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-10
+
+### Added
+- **`NoibuConfig.readsRecordedSwiftUIText` (default `true`).** SwiftUI records some text instead of
+  laying it out: text on a material and text used as a mask. The SDK reads that text by replaying the
+  recording through a private SwiftUI rendering call on the main thread, only for drawings under the
+  effects that record text; under `maskAll` or a `.mask` mark also for any other drawing (a `Canvas`, a
+  Swift Charts chart, a `textRenderer`, a multicolour symbol), once per content. Set it to `false` to skip
+  that call; such text is then captured as pixels, which only `maskAll` or a `.mask` mark masks (they
+  leave them out). A capture reads while the next read is expected to fit in 8 ms of the main thread, as
+  measured per drawing (a read expected to cost more runs alone, at most once every max(1 s, 20× its
+  cost); the process's first read waits for a setup done off the main thread; a symbol read in one row is
+  not read again in another), and parses them off it. Text past that is read over the following
+  captures, oldest first (a drawing left unread for three captures in a row has its cost held for it on
+  the next one, so rows that change every capture can't starve it). A screen that doesn't change is
+  walked again for it at most 30 times per change, the walks that ship parses landed off the main thread
+  included; until read it is left out of the replay (as pixels only under `allowAll`). The call runs only
+  on the iOS versions it was tested on (17–27): on any other, text under those effects is not read and is
+  withheld under the masking modes like any unread text (not verified on iOS 14–16), while other drawings
+  are treated as with the read off: drawn under `maskSensitive`, left out under `maskAll`. A gradient
+  text's link or coloured run, and a scaled text (in a `List` row too), follow the same rule. A
+  `.drawingGroup()` (or a symbol under a `symbolEffect`) that may hold text is left out: under `maskAll`
+  any drawing in it may, under `maskSensitive` only text and recorded text may (so a `Canvas`, chart or
+  `textRenderer` in one can still be captured as pixels there). Under `maskAll` and `maskSensitive` every
+  rotated, skewed or 3D-transformed drawing is left out, symbols included (its text is replayed
+  unrotated). Under `maskAll` a drawing with no effect that records text is drawn only once read
+  as holding no text: a canvas or chart that draws text, axis labels included, is left out whole, as an
+  empty box (on iOS 26 and 27 their text had shipped as pixels), and so is an animated `Canvas`. Under
+  `maskSensitive` such a drawing is not read and is captured as pixels, as before. Recorded text no
+  longer reads upside down on iOS 17 when the first recording read is a symbol.
+
+### Changed
+- **SwiftUI hosted in a UIKit app replays as SwiftUI.** A `UIHostingController`'s view, a small hosted
+  card or a hosted `List` is captured as text, images, shapes and fills, masked by the privacy mode,
+  instead of one image of the whole view.
+- **Under `maskAll`, and for text `maskSensitive` redacts, a SwiftUI element is named by its masked
+  text,** as on Android. It used to be named by a hash of the original text, which was the same on
+  every device and app. Two elements with masked names of the same length now share a name on the
+  heatmap; their boxes still tell them apart.
+- **A SwiftUI element named by its accessibility label is a `txt`, as on Android.** With an assistive
+  client running (VoiceOver, Voice Control, UI automation), such an element's heatmap selector moves from
+  `nb-aid-<label>` to `nb-txt-<label>`, the one it already had without a client. An identifier the app
+  set stays an `aid`; one SwiftUI derives from an SF Symbol on a control showing only that symbol
+  (`chevron.left`) gives way to the label.
+- **`trackNavigation` scrubs the screen name, title and URL-like attributes it sends.** Unless the mode
+  is `.allowAll`, query values that carry credentials or personal data, and emails and JWTs, are masked in
+  the screen name, the title and attribute values that are a path or a URL, as in webview URLs
+  (under `.maskAll`, also query values that read as words). A webview's `onRouteChange` still
+  gets the route as the page has it, so the documented `onRouteChange` → `trackNavigation` pattern no
+  longer ships a `?session_id=` or an OAuth `?code=`.
+
+### Fixed
+- **One screen the SDK cannot replay no longer stops all recording.** It was retried on every flush,
+  so nothing recorded after it, on later launches too, was sent until the app's data was cleared.
+  That screen update is now skipped and recording carries on.
+- **A crash while preparing a screen's replay no longer repeats on every launch.** The next launch
+  skips the screen's pending replay batch it crashed on, and recording carries on.
+- **Webviews that are not captured no longer replay as a blank screen.** A `WKWebView` that was never
+  passed to `NoibuWebViewTracking.enable`, or any webview while `trackWebViews` is off, replayed as an
+  empty white area. It now replays as a grey box labelled "Web content not captured". Nothing from its
+  page is recorded, as before. Taps on it keep their tap marker in replay. A webview passed to
+  `NoibuWebViewTracking.enable` shows the same box until its page sends its first snapshot, so a page
+  that never loads leaves the box, not an empty frame.
+- **A tracked webview keeps recording after its user scripts are replaced.** If a tracked webview's
+  content controller had its user scripts replaced (`removeAllUserScripts()` followed by the app
+  adding its own) after `NoibuWebViewTracking.enable` (react-native-webview does this when
+  `injectedJavaScript` or `injectedJavaScriptBeforeContentLoaded` changes, or `onMessage` is added or
+  removed), pages loaded afterwards were not recorded and replayed blank. The SDK now restores its
+  recorder, and its message handlers only if the page no longer sees them. A webview left with no
+  scripts at all, as react-native-webview does for Apple Pay after mount, is left alone. Removing the
+  SDK's user scripts does not stop recording: call `NoibuWebViewTracking.disable(webView)`.
+- **A webview enabled after its page loaded records that page.** `NoibuWebViewTracking.enable` on a
+  webview that already showed a page left an empty box in the replay until the webview navigated. The
+  page is now recorded from the moment `enable` runs or, if it is still loading, once it finishes
+  loading. A page with nothing painted yet is recorded when its first content appears, and a hidden
+  webview once it is shown. A page still before DOMContentLoaded is recorded by the SDK's scripts as it
+  reaches it. A page that defines its own `rrweb` global is recorded and its global is left alone.
+- **Tracked webviews keep their content to the end of the page's replay.** The frame a page's replay
+  ends on showed the webview empty.
+- **Error messages and stacks no longer carry personal data.** In every privacy mode an error's
+  message and stack went to Noibu as raised, so a webview's `Error("… jane@doe.com")`, a rejected
+  promise with a card number or a native exception message shipped in clear. Now every word of an
+  error message, a network error message or a stack line that may hold personal data becomes
+  `******` whole, keeping only the quotes, brackets and punctuation around it: one holding an email
+  or other `@`, a URL, a `key=value` pair (or the value after a `key=`), a query, a `%XX` escape, a
+  card or phone number, an SSN/SIN, a JWT or an encoded blob. Card and phone numbers printed in
+  groups (split by spaces, tabs, Unicode spaces or invisible characters, here and in captured HTTP
+  bodies) are masked whole, also right after a label (`Phone: 555 123 4567`) and, in error text, with
+  ` - ` between groups. The values of sensitive `"key": "value"` pairs are masked as in captured HTTP
+  bodies.
+  A message is first handled as the web SDK handles one (its first 1,024 characters, stack-frame lines
+  dropped, web's masking rules), so it never ships more than on web; a stack is kept to its first
+  16 KB. A stack line keeps its shape only when it reads as a frame (V8, Hermes and JVM `at …`, JSC
+  `fn@…`, iOS and Kotlin/Native `N  Module  0x…  symbol + offset`, Dart `#N  fn (…)`): its location
+  (file, line and column) ships as raised when it holds no personal data, without its query when only
+  that holds any, and as `******` otherwise; the rest of the line gets the message rules. Any other
+  stack line is masked as message text. If the scrub fails, the text ships as `******` and the error
+  is still sent; so does a failed request's URL or message. An error's page and request URLs ship
+  exactly as that page's and request's.
+- **The URL of a captured HTTP request, and of an HTTP or GraphQL error, no longer carries personal
+  data**: it is scrubbed with the same rules as a page URL. Query values go by key name and by pattern
+  (`?access_token=******`, `?phone=******`, a presigned URL's `X-Amz-Signature=******`), so do the
+  fragment's and `;jsessionid=`; `user:pass@` and emails and JWTs in the path are masked, and a `data:`
+  URL keeps only its type, charset and `;base64`. Keys such as `sortKey` or `modelName` are masked, as on a
+  page. Ids and other numbers in the path, the scheme and the host are sent as before.
+  A URL is never masked less than by the web SDK's built-in rules (a domain's own URL rules set there
+  are not applied yet), and one longer than 8 KB is cut at a whole parameter or path segment (ending
+  in `…`). Unless the mode is `ALLOW_ALL`, the screen name, title and URL-like attributes
+  `trackNavigation` sends get the same rules on top of its own.
+- **Errors raised faster than they can be scrubbed no longer use memory without bound.** Errors waiting
+  to be written share an 8 MB budget across pages: over it, waiting stacks are first cut to their first
+  2 KB, then the oldest waiting error of the page with the most is dropped and logged. A page still keeps
+  up to 500 errors otherwise, and the newest error is never dropped.
+- **Card numbers, emails and phone numbers split by an inline image or an invisible character are masked in
+  labels.**
+  Under `.maskSensitive`, a card number, email address or phone number in a label was sent in clear when an
+  inline image (an `NSTextAttachment`) or a zero-width or formatting character (zero-width space or joiner,
+  word joiner, soft hyphen, variation selector VS1–VS16, direction mark) sat between its parts, and a card or
+  phone number also when a single no-break space did. It is now masked, keeping its spaces and the image; a
+  number that only such an image or character separates from a card number is masked with it when the card is
+  split the same way, and stays in clear beside a card written in one piece. A tab, two or more spaces or a
+  line break between the parts of a card or phone number are handled as before, and so is an image or
+  invisible character with a space on each side, which reads as two spaces: those numbers are masked only
+  where they already were, and columns and rows of numbers stay as readable as before. An email address with
+  a space beside its `@` reads like ordinary text and is still sent as written.
+- **Request and response bodies no longer show on the wrong request, or go missing.** When a page's
+  connection dropped and reconnected, or the app restarted with the page still pending, the SDK
+  numbered the page's captured HTTP data from 1 again, so a later request's bodies and headers
+  replaced an earlier one's. Each page now numbers its requests once, across reconnects and restarts.
+- **A page whose screen never changes no longer replays ending on an earlier screen.** The SDK kept such
+  a page's last screen playing until the page ended, but it could do that before the page's last screen
+  changes were sent, so the video stopped on an older screen. The last screen is now held after the
+  changes the page had waiting, and the page's end is saved as soon as the app goes to the background or
+  shuts down, so a page killed in the background keeps its video if the SDK's background send ran first.
+- **The end of a page's replay is no longer lost when it was still being processed as the page
+  closed.** Screen changes still waiting to be processed then arrived after the page and were dropped.
+  The page now waits for them for up to three of the SDK's send cycles (about 30 seconds at the default
+  10-second interval); a screen change outside a web view still left after that is sent the next time
+  the app goes to the background, if that happens within 20 minutes.
+- **A tracked webview moved to another container, or hidden and shown again,
+  keeps its page in replay.** The webview replayed empty from then until its page changed.
+- **Very deeply nested screens can no longer crash the app.** A replayed screen keeps its first 128
+  levels of nesting and leaves out anything deeper.
+- **Text in iOS 26+ glass and in SwiftUI toolbar items no longer ships as an image under masking.**
+  `.glassEffect()`, `.buttonStyle(.glass)`/`.glassProminent`, `GlassEffectContainer` and `.toolbar` items
+  are drawn by SwiftUI inside UIKit views, which were rasterized as layer-drawn content: their text was
+  readable in the image under `maskSensitive` and `maskAll` (since 2.0.0). Under those modes they are no
+  longer rasterized; glass text is replayed as masked text, and a toolbar item's text and a symbol on glass
+  are left out.
+- **A password field revealed by a "show password" toggle keeps `***`.** Turning `isSecureTextEntry` off
+  made the field show its placeholder in session replay and changed the element's name in analytics.
+  It now stays `***`, like the hidden field. What was typed was never sent. A `UITextField` with the
+  `.password` or `.newPassword` content type is sent as `***` too, even if it was never hidden, instead
+  of its placeholder. A UIKit password field's accessibility label is sent as `***`, so a label set to
+  the password no longer reaches the replay or the element name (not a SwiftUI `SecureField`'s label).
+  A field reused from a password field (a recycled table or collection cell) sends `***` instead of its
+  placeholder until it is filled.
+- **A pushed screen's bottom button is no longer taken for the tab bar.** SwiftUI's accessibility tree
+  repeats a control, and a single wide button near the bottom (an "Add to Cart" or "Place Order") read
+  several times over passed for a row of tabs: it was replayed as the bottom navbar and page analysis hid
+  its taps. A tab bar now has to hold controls in distinct columns, none of them spanning the bar.
+- **Taps on SwiftUI screens on iOS 26 are named, and the screens replay as the user saw them.** Taps
+  no longer resolve to the tab bar's container, and they are named by the element's visible text when
+  no accessibility client is running, as on Android.
+- **SwiftUI lists, materials, bars and TabView pages replay as content,** with their fills, and text on
+  a material reads the right way round on iOS 18 and earlier.
+- **The selected segment of a `UISegmentedControl` replays on iOS 26,** in UIKit and in a SwiftUI
+  segmented `Picker`. iOS 26 keeps an invisible cut-out view over it, which erased the segment's title.
+- **An SF Symbol or image shown at several sizes replays at each of its sizes.** UIKit shares one image
+  across an icon and buttons of different sizes, and every copy replayed with the raster captured first.
+- **`noibuPrivacy` on a hosting controller's view, or on a UIKit view around it, applies to the SwiftUI
+  content inside.** A `.mask` there was ignored: the text replayed legible and named the tapped element.
+  `.mask` on a tab's title label, a button's title label or a chip's label also applies to the text the
+  element ships.
+- **A mark on a view inside a UIKit element now applies to the element's accessibility label.** UIKit
+  builds a control's label from the views inside it, so a `.hidden` button title label left the title in
+  the label that names the button's taps. `.hidden` there now removes the label and `.mask` masks it.
+- **A host nested in a SwiftUI screen no longer changes the privacy mode for the rest of the screen.**
+  A `List` row under a different mark set how the screen's other elements were named.
+- **Streamed request bodies reach the server whole.** A request with an `httpBodyStream` was sent with a
+  short or empty body.
+- **HTTP authentication challenges no longer hang captured requests.** Basic, Digest and NTLM challenges
+  are relayed to the app's delegate, which now gets its answer through.
+- **A POST is sent again whole after a 307 or 308 redirect or an authentication retry.** The body was
+  sent empty and the request timed out.
+- **An upload task's body is sent again whole after a 307 or 308 redirect or an authentication
+  retry, without asking the app's delegate for a stream** (Alamofire uploads crashed). An upload task
+  (data or file) is captured only when the SDK can keep a copy of its whole body in memory for that
+  resend: a declared body of at most 2 MB, with all copies in flight sharing 8 MB. Nothing is written to
+  disk, and the copy goes when the load ends. **An upload above 2 MB, one with no declared length (an
+  `uploadTask(withStreamedRequest:)` without a stream on its request), or one past the shared budget is
+  not intercepted:** it loads exactly as without the SDK, and no network event is recorded for it.
+- **A redirect the app refuses ends the request with the 3xx,** its headers and its body, as without the
+  SDK; OAuth and SSO flows read its `Location`. The request used to hang until it timed out.
+- **A request the app cancels while it is being forwarded is not sent.**
+- **A request the server answered is reported as answered** even when the app's body stream fails
+  after the answer.
+- **Going to the background no longer waits for replay image uploads.** The SDK uploaded replay
+  images while holding the lock the background send needs, which held that send up for a second or
+  more, so a page left just before the app was closed could be lost. Images now upload without that
+  lock, and the background send no longer waits for uploads already under way; images not uploaded
+  yet go up with a later send.
+- **A send that never finishes no longer holds up every later page.** A connection that never
+  opens, a message stuck on a stalled connection, a server that never answers a close, or a stalled
+  write to the event cache could block all later sends, including the one made as the app goes to
+  the background. Each wait is now bounded (20 s to connect, 10 s to send a message, 2 s to close,
+  and up to 5 s for pending cache writes in the background send, plus up to 20 s more when some land
+  late; while a write never lands, every background send spends that extra wait), and the background
+  send as a whole stops before the time the system grants it runs out, or as soon as the server can't be reached;
+  events and replay that didn't go out stay on the device and are retried with the next send (the
+  message that opens a connection is not resent).
+- **A screen left for the background before it was first captured no longer names itself as the
+  page it came from.** When the app went to the background right after opening a screen, the visit
+  that resumed on it named that same screen as its previous page, a visit the server never received,
+  so page analysis and page groups showed the wrong path. It now names the screen the user came from.
+- **The first page keeps the name the app gives it.** When requests or errors were queued at launch,
+  the page opened before the app named its first screen was announced as `view/<uuid>` and then
+  renamed, so the server kept the wrong name. That page now waits up to 30 s for its name before it is
+  sent, unless it shows a screen first.
+- **An image that loads late replays.** A view that first showed a placeholder with no uploaded image
+  got its real image as a change to an image the replay never had, so it stayed blank; an image whose
+  upload finished later was never added, and a view that switched to an image still uploading stayed
+  blank. The replay now adds the image once it is uploaded.
+- **A request that got no response no longer makes Noibu drop the rest of the page.** A request that
+  failed before any response (no connection, a timeout) was sent with status code -1, which the
+  server could not read, so it discarded every later event of that page. It is now sent as 0, as
+  Noibu's web script does.
+- **Data sent again after a dropped connection is no longer stored twice.** Taps, requests and replay
+  frames that redraw the whole screen, sent on a connection that closed before the server confirmed them
+  (a network change, the app frozen in the background), went out again on the next connection under new
+  numbers, so the server kept both copies: a tap or request showed twice in the timeline and heatmap, and
+  a frame sent again rewound the replay to the page's start. They now go out again under the numbers they
+  first had, and the server keeps one copy. Each send's numbers are saved with it before it goes out, so
+  this holds across an app restart and however many sends wait for the server.
+- **The tap marker no longer goes missing when the screen changes right after a tap**, for example
+  when tapping a search field and typing straight away. The replay now marks the element that was
+  under the finger at the tap.
+- **Less work per captured frame.** Element selectors are built once per element instead of once per
+  ancestor level, which cut most of the per-frame cost on screens with a few hundred elements.
+- **A WebView that loads its page before it is on screen replays that page.** A tracked WebView whose page
+  loaded (or changed) before the WebView was on screen sent that page to the replay before the WebView
+  itself, so the replay dropped it and the WebView stayed blank until the screen's next full capture (up to
+  5 minutes). The page now appears as soon as the WebView does. A tap or swipe made before the WebView
+  shows in the replay is drawn once, at its own time. Known limitation: this works only when the page and
+  the WebView reach the replay in the same 10 s replay batch as a full capture of the screen (its first
+  one, a reconnect, or the 5-minute refresh); otherwise the WebView still replays blank until the next
+  full capture.
+- **`NoibuWebViewTracking.enable` no longer crashes on a shared `WKWebViewConfiguration`.** Webviews built
+  from one configuration (a shared one, or a popup from `createWebViewWith`) share its user content
+  controller, and enabling the second raised `NSInvalidArgumentException`. Each one now records into its own
+  slot, and disabling one leaves the others recording. A webview on that configuration that was never
+  enabled is not recorded, and one freed without `disable` no longer keeps its `onRouteChange` closure
+  alive or, if it was the last tracked one, leaves the recorder on the configuration.
+- **A WebView disabled and enabled again no longer sends its current page's clicks, errors and HTTP
+  calls under the earlier privacy mode.** That page is recorded again under the new mode. A WebView that
+  shares a configuration and loaded before its `enable` is now recorded without a reload.
+- **A WebView shown again after being hidden no longer sends each click, error and HTTP call once per
+  time it was shown.** Hiding a WebView still only pauses its replay: its errors and HTTP calls keep counting,
+  and a call still in flight when it is shown again is reported once. Enabling a hidden WebView on a page it
+  already loaded puts the recorder in at once and starts its replay when it is shown.
+- **A tracked WebView follows `privacyMode` beyond page text and field values.** Under `.maskSensitive`
+  (default) only values in fields were masked; card numbers, SSNs, emails, phone numbers, and a card
+  security code or expiry date written after its label (`CVV 123`, `Expiry 12/28`) are now masked in
+  page text, attribute values (`title`, `alt`, `aria-label`, `data-*`…) and the labels of taps in the
+  page. They are masked also when a zero-width or formatting character or a single no-break space sits between
+  their parts, as in labels, and digits are read in every script labels read (Bengali, Thai and others). Under
+  `.maskAll`, attribute values, tap labels and text placed directly inside a web component's
+  shadow root (GitHub's `<relative-time>` dates, for instance) were sent in clear; they are now masked
+  like the rest of the page, except short single-word attribute values that pages style by (`open`,
+  `primary`). Ids that contain an email address are masked in the replay (and in attributes that reference
+  them) and never used in click selectors; other ids are kept so page styles still apply. `.allowAll` keeps ids as they are; its click selectors now escape an id that is not valid CSS (or use the element's position), so heatmaps for those elements may split across SDK versions. See the README for the full table.
+- **WebView URLs drop personal data.** Under `.maskSensitive` and `.maskAll`, query values named for
+  personal data (`phone`, `name`, `address`, `zip`, `dob`, `card`, `cvv`, `ssn`, `otp`…) are masked in
+  link and resource URLs like credentials already were, `tel:`, `sms:`, `facetime:`, `geo:` and similar
+  links keep only their scheme, userinfo (`user:password@`) is masked, `url(...)` in inline styles is
+  scrubbed the same way, and text inside a `data:` URL (an inline SVG or HTML) is masked like page text;
+  images and fonts stay as they are. Under `.maskAll`, link targets keep only their origin, and resource
+  query values that read as words (`?label=Jane+Doe`) are masked too, except in stylesheet links. Keys
+  match by substring and by whole word, camelCase included (`usermail`, `authToken`, `userPin`); only
+  `author`, `authority`, `gzip`, `monkey` and `discard` are left alone.
+- **WebView HTTP request URLs are capped** at 2048 characters (256 for a `data:` URL), ending in `…` and
+  never splitting a `%XX` escape or a multi-byte character, so a long URL no longer crosses the bridge whole.
+- **A UIKit view's `accessibilityLabel` is masked like text.** A view with no text of its own (an icon
+  button, a cell) is named in taps and selectors by its `accessibilityLabel`, which was sent in clear in
+  every mode and inside a `.mask` view. It now follows `privacyMode` like text (masked under `.maskAll`,
+  card numbers, SSNs, emails and phone numbers masked under `.maskSensitive`), and `.mask` masks it.
+  Heads-up: where the label is masked (every one under `.maskAll` or `.mask`, those with personal data
+  under `.maskSensitive`), the element gets a new selector (`nb-txt-Add_to_cart` becomes
+  `nb-txt-xxx_xx_xxxx`), so its heatmap history does not carry over, and labels of the same shape share a
+  name on the heatmap. Give such views an `accessibilityIdentifier` to keep them distinct.
+- **A text field's placeholder follows `privacyMode` and `noibuPrivacy` in keyboard events.** The
+  keyboard event named the field by its raw placeholder. It now names it by what the replay shows for
+  that field: masked under `.maskAll`, card numbers, SSNs, emails and phone numbers masked under
+  `.maskSensitive`, unchanged under `.allowAll`; masked under `.mask` and `***` under `.maskInputs` on the
+  field or a view around it; and only the field's class inside a `.hidden` view.
+- **A segmented control's titles are one tap target each.** A tap on a segment's title and a tap beside
+  it were recorded as two different elements; both now resolve to the segment.
+- **Gradient icons and buttons replay in their colours**, not as black shapes.
+- **Glass tab bars (iOS 26) replay with the grey iOS draws**, and no longer as a black strip in dark
+  mode, so their icons and titles stay readable.
+- **A screen revealed when a sheet or cover closes replays as it settles, at its scroll position**, not
+  as the frame captured mid-animation.
+- **The navigation bar's back button is recorded as "Back".** Without an accessibility client it had no
+  name; with one it took its localized label or the previous screen's title. The name is fixed, the
+  same in every locale and on UIKit and SwiftUI screens; Android uses the platform's localized
+  "Navigate up" instead.
+- **A captured HTTP body with JSON nested more than 64 levels deep no longer crashes the app.** A server
+  response of a few KB of nested objects overflowed the network thread's stack while it was redacted; such
+  a body is now replaced whole with `******`.
+- **More captured HTTP headers that identify a user, device or request are masked.**
+  `Device-Id`, `User-Id`, `X-Customer-Id`, `X-Advertising-Id` and client-IP headers (`X-Client-IP`,
+  `True-Client-IP`, `CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Cluster-Client-IP`,
+  `X-Original-Forwarded-For`, `X-Azure-ClientIP`), any casing, are replaced with `******`.
+- **`maskSensitive` now masks a card's expiry date and security code shown as text.** A label like
+  "Card 4111 … · exp 12/29 · CVV 123" kept the date and the code readable while the card number beside
+  it was masked. A 3–4 digit code after CVV, CVC, CVV2, CVC2, CID, CVN, CSC or "security code", and a MM/YY,
+  MM/YYYY or MM-YY date after "exp date", "expiry date", "expiration date" or MM/YY, are now replaced
+  with `x`s; the keyword stays readable, and a "(CVV)" or "(MM/YY)" hint or a `:`, `=` or `-` may sit
+  in between. After "exp", "expires", "expiration", "expiry", "valid thru" or "valid through" the date
+  is masked only when that is the whole label ("Expires 12/28", a card's "VALID THRU 12/29") or the
+  text also shows a card (a card number, "card", CVV/CVC or a card brand), so promo dates such as
+  "Offer expires 11/30", "Offer valid through 12/25" or "Coupon expiry 12/26" stay readable. Dates and
+  numbers with no such keyword in front are unchanged.
+- **Captured HTTP bodies now redact card security-code and expiry fields.** Values under keys such as
+  `cvv`, `csc`, `cvc2`, `securityCode`, `cardCode`, `exp_month`, `expYear`, `expiration`, `cc-exp`, `cardNum` or `cardNo` are replaced with
+  `******`, in JSON and now also in form-urlencoded bodies (including Stripe-style `card[cvc]=…` and
+  percent-encoded keys), GraphQL inline arguments (`login(password: "…")`) and XML elements
+  (`<password>…</password>`).
+- **HTTP body keys are matched by their words, not by substrings.** `first_name`, `card_number`,
+  `zip`, `dob`, `ssn`, `iban`, `pin` or `client_secret` are now redacted in any casing (camelCase,
+  snake_case, kebab-case, `a[b]`). Kept readable: a key whose last word only describes the value
+  (`accountType`, `ipAddressVersion`, `tokenExpiresIn`), boolean values (`emailVerified: true`), and
+  `credit` keys other than `creditCard`/`creditScore` (`storeCredit`).
+- **Card numbers written in groups (`4111 1111 1111 1111`, `4111-…`, `4111+…`) and JWTs (`eyJ…`) are
+  now scrubbed anywhere in a captured HTTP body.**
+- **`Authorization`, `Proxy-Authorization`, `Authentication`, `Cookie`, `Set-Cookie` and `API-Key` header
+  values, with or without an `X-` prefix, are always replaced with `******`**, scheme included: the session no longer shows whether a
+  request sent `Bearer` or `Basic` credentials.
+- **A redacted JSON body is still valid JSON.** Patterns are scrubbed from string keys and values only, so
+  timestamps and long numbers (`"ts":1733011200123`) are no longer cut into invalid JSON; a number is
+  redacted under a sensitive key or when it is a card number. `account`, `mobile` and `cc` headers
+  (`X-Account-Region`) now keep values that are not number-like, and `Basic Shipping`-style text is no longer
+  taken for a credential. Bodies still pass the iOS redactor first, so in a body `account`/`mobile`/`cc` and
+  metadata keys (`addressId`, `token_expires`) stay masked and long digit strings can still lose their tail.
+- **More credentials are redacted in captured HTTP bodies:** `api_key`/`apiKey`, `pwd`, `passcode`,
+  `privateKey` and `csc` keys, `sk_live_…` secret keys, `BEARER`/`Token …` in any casing, a form body
+  inside a JSON string, multipart parts with any `Form-Data` or `NAME=` casing, `<entry key="password">`
+  elements, cards written with dots (`4111.1111.1111.1111`), `cookie`, `authorization`, `credentials`,
+  `accessKey`, `sessionId`, `pass`, `pw`, `otp` and `auth` keys, sensitive XML/HTML attributes
+  (`password="…"`, `<meta name="csrf-token" content=…>`), arguments in GraphQL or JSON escaped inside a cut
+  JSON string, `password: hunter2` in plain text, unquoted values, duplicate keys and non-Latin digits.
+- **Also redacted:** card, SSN and phone numbers written against CJK or accented text (`カード番号4111…`),
+  `X-Session-Id`/`session` keys, `Ocp-Apim-Subscription-Key`, OAuth `code_verifier` (and `code` in a token
+  request), card `exp`, `cardholderName` and `nameOnCard`, plist `<key>password</key>` values, `password=…`
+  in free text or logfmt, `;`-separated pairs and URL-encoded JSON inside a form value. Server validation
+  messages (`Email: has already been taken`), GraphQL aliases, `boardingPass`/`auth` objects and the words of
+  a URL path are no longer masked.
+- **More one-time codes are redacted in captured HTTP bodies:** `verificationCode`, `smsCode`, `mfaCode`,
+  `otpCode`, `oneTimeCode`, AWS Cognito's `ConfirmationCode`, ASP.NET Identity's `twoFactorCode`,
+  `twoFactorRecoveryCode` and `resetCode`, `backupCode`, and a `code`/`Code` shaped like a one-time code
+  (4–8 digits, or a long opaque authorization code) next to a phone, email or user name key, a phone or email
+  value (Twilio's `To=…&Code=…`) or Firebase's `sessionInfo`, also as a GraphQL argument
+  (`verifyPhone(phoneNumber: …, code: "…")`). A promo or error code next to an email (`SUMMER20`, `E1001`)
+  stays readable; in an OAuth token request (`grant_type`, `redirect_uri`, `client_id`, `code_verifier`)
+  `code` goes whatever it looks like.
+- **Travel and identity fields are redacted in captured HTTP bodies:** `holder`/`holderName`, `passport`,
+  `pnr`, `recordLocator`, `bookingReference`, `bcbp`, and a boarding pass's barcode (BCBP,
+  `M1DOE/JOHN…`) under any key, an Apple Wallet `message` included. Product barcodes (UPC/EAN, Code128 SKUs such as `ABC-123456`) and `barcodeType`/
+  `barcodeFormat` stay readable. A card `exp` is also masked as `2029-12` or `1229`; a JWT's numeric `exp`
+  and a full date (`2029-12-31`) stay.
+- **The value-shape rules (card `exp`, boarding-pass barcode, one-time `code`) apply to every body shape**:
+  JSON, forms, a JSON body cut at the capture limit, GraphQL, XML elements and plist `<key>`s.
+- **Also redacted in captured HTTP bodies:** `authKey`/`authCode`; the generic `key`, `value`, `code`,
+  `signature`, `hash` and `secret` leaves of an `auth` or `boardingPass` object (an `auth` object is walked,
+  not dropped whole, so `auth.provider` stays); name/value objects such as Spring's
+  `{"field":"password","rejectedValue":…}`, `{"name":"address","value":…}` or Postman's
+  `{"key":"token","value":…}`; a form body inside a value; `&` or `;` inside an unquoted value
+  (`Tr0ub4dor&3`); an unquoted value holding `\`, `<` or `"` (`password: Tr0ub\4dor`); keys with spaces,
+  `(` or `/` in a cut JSON body (`"address (line 1)"`); and a value still percent-encoded after three levels
+  of decoding, which goes whole. `authProvider`, `authMethod` and `passThrough` keys stay readable.
+- **The iOS redactor still runs on a body first**, so a value under any key it treats as sensitive
+  (`password` or `email` under `errors` included) and a bare 10-digit string such as an epoch timestamp stay
+  masked there.
+- **`maskSensitive` also masks numbers written in fullwidth or other non-Latin digits (`４１１１ …`),
+  HTML-escaped emails (`ada&#64;example.com`) and card expiry/security codes after a non-breaking space
+  (`Expires 12/28`), right after CJK text (`カードCVV 123`) or after a fullwidth colon (`CVV：123`).**
+- **Scrubbing a long body or label no longer takes seconds.** The email pattern was quadratic on long
+  runs such as `a.a.a…`; a 40 KB body took about 10 s.
+- **Emails next to accented or CJK text, and run-together emails, are masked on every platform.** Masked:
+  `ric@videotron.ca` in `frédéric@videotron.ca`, `taro@example.jp` in `連絡先taro@example.jp`,
+  `info@example.com` in `info@example.comです`, and all of `a%40b.coa%40b.co`.
+- **`maskSensitive` no longer masks a short number at the start of a text.** On iOS a label like
+  "80 cells" or "60 Hz timer" replayed as "xx cells": the card-number pattern matched two digits
+  followed by a space or hyphen at the start of the text. Card numbers are still masked as before.
+- **A web page with a very deep structure in a webview no longer crashes the app.** The SDK
+  decoded the page's recorded structure one level at a time on a background thread, and a page nested
+  about 200 elements deep ran that thread out of stack. The recording stayed on the device, so the next
+  launch could crash again. Recordings nested more than about 98 elements deep are now dropped and
+  deleted, including ones an earlier version left on the device; pages nested more than about 46
+  elements deep still replay, without their deepest elements.
+- **A web page can no longer crash the app through a deeply nested message.** Clicks, errors and
+  requests a tracked webview reports are now ignored when nested more than 16 levels deep; reading
+  one nested a few hundred levels deep could run the reporting thread out of stack.
+- **`track` no longer crashes on a payload nested hundreds of levels deep.** A payload nested more
+  than 64 levels deep is now rejected with "Event payload is not JSON-serializable.", by
+  `track(name:data:)` and `track(name:dataJson:)` alike.
+
+## [2.1.3] - 2026-11-20
+
+### Fixed
+- **Apps no longer crash at launch on iOS 16 and earlier.** With `trackNetwork` on (the default),
+  2.1.1 and 2.1.2 stopped the app on its first HTTP request with `NSInvalidArgumentException`
+  ("-[NoibuSessionReplay.NoibuURLProtocol task]: unrecognized selector sent to instance"). Those iOS
+  versions don't provide the method the SDK used to find which `URLSession` a request came from.
+  The SDK no longer intercepts network requests on those iOS versions: they run exactly as without
+  the SDK, on your app's own sessions, so cookies, cache, credentials, certificate pinning and
+  network policy are untouched. The cost is that network requests are not captured on iOS 16 and
+  earlier; session replay, navigation and errors are. iOS 17 and later are unchanged.
+
+## [2.1.2] - 2026-11-19
+
+### Removed
+- **CocoaPods is no longer supported for the iOS SDK; use Swift Package Manager.**
+
+### Fixed
+- **Apps that start Noibu after launch no longer crash on iOS 18 and earlier.** The SDK registered
+  its background upload task when `Noibu.initialize` ran. When that was after the app had finished
+  launching, iOS 18 and earlier stopped the app with `NSInternalInconsistencyException` ("All launch
+  handlers must be registered before application finishes launching"). The task is now registered
+  only when `com.noibu.sessionreplay.process` is in `BGTaskSchedulerPermittedIdentifiers`, and a
+  registration iOS refuses is logged and skipped. Pending events are still sent as the app goes to
+  the background.
+
 ## [2.1.1]
 
 ### Changed
