@@ -17,13 +17,13 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "NoibuSessionReplay",
-            url: "https://github.com/Noibu/session-replay-ios/releases/download/2.1.3/NoibuSessionReplay.xcframework.zip",
-            checksum: "0f2df374c0bc251c17d3feee4ea7572e7478e6578a29938698e0e9a3c72ece13"
+            url: "https://github.com/Noibu/session-replay-ios/releases/download/2.2.0/NoibuSessionReplay.xcframework.zip",
+            checksum: "462aa4d16cf1c35a8c4832aca7fb993960d3b7fe31341ec46ae8fda93c4b4610"
         ),
         .binaryTarget(
             name: "coreKit",
-            url: "https://github.com/Noibu/session-replay-ios/releases/download/2.1.3/coreKit.xcframework.zip",
-            checksum: "d1caaa20378ed9b2bb80b4fdb70574976f3076ed755b53b75b38703f81ca091c"
+            url: "https://github.com/Noibu/session-replay-ios/releases/download/2.2.0/coreKit.xcframework.zip",
+            checksum: "a98ab2b0dfc1d1393af2f34029ba3b7b1fe94dc0905ad37fce14641841bc0cd2"
         ),
         .target(
             name: "NoibuSessionReplayKronosLink",
